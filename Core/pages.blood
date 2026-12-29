@@ -1,0 +1,132 @@
+namespace bloody_dns
+
+priv fn choice(mut v: ui.View<Msg>, key: str, title: str, servers: Vec<str>, index: Option<u64>) {
+    let style = panel(mut v)
+    v.row(key, ui.Box { style, pad: ui.Insets.all(14.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.col("name", ui.Box { gap: 5.0 }) { mut v =>
+            text(mut v, "label", title, 15.0, ui.FACE_SEMIBOLD, ink())
+            text(mut v, "values", std.text.join(servers, ", "), 13.0, ui.FACE_MONO, muted())
+        }
+        if index is .Some(i) { control(mut v, "remove", "Remove", .Remove { index: i }, 86.0, false, true) }
+        control(mut v, "load", "Use list", .Choose { list: servers.clone() }, 85.0, false, true)
+    }
+}
+
+priv fn lists(s: State, mut v: ui.View<Msg>) {
+    section(mut v, "title", "Load a server list")
+    text(mut v, "subtitle", "Choose addresses to preview. Your DNS settings stay unchanged until you apply.", 14.0, ui.FACE_REGULAR, muted())
+    v.scroll("choices", ui.Box { h: .Fill }) { mut v =>
+        v.col("items", ui.Box { gap: 10.0 }) { mut v =>
+            if !s.host.favorites.is_empty() {
+                text(mut v, "saved", "Saved on this Mac", 13.0, ui.FACE_SEMIBOLD, muted())
+                for i in 0..s.host.favorites.len() {
+                    let item = s.host.favorites[i]
+                    choice(mut v, "saved$i", item.name, item.servers, .Some(i))
+                }
+            }
+            text(mut v, "preset", "Public preset", 13.0, ui.FACE_SEMIBOLD, muted())
+            choice(mut v, "adguard", "AdGuard DNS", ["94.140.14.14", "94.140.15.15"], .None)
+            let shown = false
+            for i in 0..s.host.services.len() {
+                let item = s.host.services[i]
+                if !item.servers.is_empty() {
+                    if !shown { text(mut v, "copy", "Copy from a connection", 13.0, ui.FACE_SEMIBOLD, muted()); shown = true }
+                    choice(mut v, "local$i", item.name, item.servers, .None)
+                }
+            }
+        }
+    }
+    control(mut v, "back", "Back", .Home, 90.0, false, true)
+}
+
+priv fn subpage(s: State, mut v: ui.View<Msg>) {
+    if s.page == .Permissions { permissions(mut v); return }
+    if s.page == .Lists { lists(s, mut v); return }
+    let title = match s.page {
+        .Save => "Save server list"
+        .Apply => "Apply DNS to all connections?"
+        .Restore => "Restore previous DNS?"
+        .Remove => "Remove saved list?"
+        _ => ""
+    }
+    let count = s.host.services.len()
+    text(mut v, "heading", title, 20.0, ui.FACE_BOLD, ink())
+    let frame = panel(mut v)
+    v.scroll("review", ui.Box { h: .Fill }) { mut v =>
+        v.col("contents", ui.Box { gap: 16.0 }) { mut v =>
+            if s.page == .Save {
+                text(mut v, "nameLabel", "List name", 14.0, ui.FACE_MEDIUM, ink())
+                field(mut v, s.name, true)
+                let hint = if s.name.is_empty() || name_ok(s) { "Saved locally for your Mac account." } else { "Enter a unique name of up to 64 bytes." }
+                text(mut v, "tip", hint, 13.0, ui.FACE_REGULAR, muted())
+                v.key(.Enter, ui.Mods {}, .Save)
+            }
+            if s.page == .Apply || s.page == .Save {
+                v.col("selected", ui.Box { style: frame, gap: 9.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    text(mut v, "label", "DNS servers", 13.0, ui.FACE_SEMIBOLD, muted())
+                    for i in 0..s.plan.servers.len() {
+                        text(mut v, "address$i", s.plan.servers[i], 15.0, ui.FACE_MONO, ink())
+                    }
+                }
+            }
+            if s.page == .Apply {
+                text(mut v, "detail", "This changes plain DNS for everyone on this Mac. Inactive connections are included. If macOS asks, approve with an administrator account.", 15.0, ui.FACE_REGULAR, ink())
+                text(mut v, "warn", "An unreachable server may interrupt browsing. Bloody DNS saves your previous settings so you can restore them.", 14.0, ui.FACE_REGULAR, amber())
+                section(mut v, "connections", "Connections ($count)")
+                for i in 0..count { text(mut v, "item$i", s.host.services[i].name, 14.0, ui.FACE_MEDIUM, muted()) }
+            }
+            if s.page == .Restore {
+                text(mut v, "detail", "Managed connections return to their original DNS settings. Connections changed outside Bloody DNS keep their current settings. If macOS asks, approve with an administrator account.", 15.0, ui.FACE_REGULAR, muted())
+                for i in 0..count {
+                    let item = s.host.services[i]
+                    if item.backedUp {
+                        let action = if item.managed { "Restore" } else { "Keep current settings" }
+                        text(mut v, "item$i", "${item.name}    ·    $action", 14.0, ui.FACE_MEDIUM, ink())
+                    }
+                }
+            }
+            if selection_valid(s) {
+                let entry = s.host.favorites[s.remove]
+                text(mut v, "item", entry.name, 16.0, ui.FACE_SEMIBOLD, ink())
+                text(mut v, "values", std.text.join(entry.servers, ", "), 14.0, ui.FACE_MONO, muted())
+                text(mut v, "info", "Removing this list leaves your Mac’s current DNS settings unchanged.", 14.0, ui.FACE_REGULAR, muted())
+            }
+        }
+    }
+    rule(mut v, "bottom")
+    v.row("decision", ui.Box { align: .Center }) { mut v =>
+        control(mut v, "cancel", "Cancel", .Home, 90.0, false, true)
+        v.spacer("spacer", .Fill, fixed(1.0))
+        match s.page {
+            .Save => control(mut v, "save", "Save list", .Save, 114.0, true, name_ok(s))
+            .Remove => control(mut v, "delete", "Remove", .ConfirmRemove, 108.0, true, selection_valid(s))
+            .Apply => control(mut v, "confirm", "Apply to all", .Confirm, 119.0, true, s.plan.canApply)
+            .Restore => control(mut v, "restore", "Restore DNS", .Confirm, 135.0, true, s.plan.canRestore)
+            _ => ()
+        }
+    }
+}
+
+priv fn guidance(mut v: ui.View<Msg>, key: str, heading: str, details: str) {
+    let panel_style = panel(mut v)
+    v.col(key, ui.Box { style: panel_style, gap: 7.0, pad: ui.Insets.all(15.0) }) { mut v =>
+        section(mut v, "heading", heading)
+        text(mut v, "details", details, 14.0, ui.FACE_REGULAR, muted())
+    }
+}
+
+priv fn permissions(mut v: ui.View<Msg>) {
+    text(mut v, "heading", "Permissions", 21.0, ui.FACE_BOLD, ink())
+    v.scroll("access", ui.Box { h: .Fill }) { mut v =>
+        v.col("sections", ui.Box { gap: 12.0 }) { mut v =>
+            guidance(mut v, "admin", "Changing DNS on this Mac", "Apply to all and Restore previous DNS can trigger an administrator prompt. Check the connection list first, then approve the change in the macOS dialog. Bloody DNS never asks you to type a password into the app.")
+            guidance(mut v, "lan", "Testing a local server", "For a router or another DNS server on your LAN, choose Allow if macOS requests Local Network access. To change this later, open System Settings → Privacy & Security → Local Network, enable Bloody DNS and test again. Public IP tests do not need this access.")
+            guidance(mut v, "other", "Other permissions", "Leave Full Disk Access, Accessibility and Screen Recording off. Bloody DNS does not need them. If your organization manages DNS or blocks a change, contact your administrator.")
+        }
+    }
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        control(mut v, "back", "Back", .Home, 90.0, false, true)
+        v.spacer("space", .Fill, fixed(1.0))
+        control(mut v, "settings", "Open System Settings", .Settings, 184.0, true, true)
+    }
+}

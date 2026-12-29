@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Install Bloody DNS · macOS permissions</title>
+<style>
+:root{color-scheme:light dark;--paper:#faf9f8;--ink:#27222a;--sub:#5e5660;--line:#dfdadd;--red:#b42237}
+@media(prefers-color-scheme:dark){:root{--paper:#1b1a20;--ink:#f6f3f5;--sub:#c9c4cd;--line:#444149;--red:#ff8790}}
+body{background:var(--paper);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;margin:0 auto;padding:40px 6% 72px;max-width:690px}
+header{font-weight:700;color:var(--red);letter-spacing:.1em;font-size:13px}h1{font-size:36px;letter-spacing:-.035em;line-height:1.14;margin:12px 0}
+h2{font-size:20px;margin:0 0 6px;letter-spacing:-.02em}p{margin:6px 0;color:var(--sub)}strong{color:var(--ink)}
+section{padding:21px 0;border-bottom:1px solid var(--line)}a{color:var(--red);text-underline-offset:3px}
+small{display:block;margin:20px 0;font-size:14px;color:var(--sub)}li{margin:8px 0}ol{padding-left:22px}
+</style>
+<header>BLOODY DNS &nbsp; / &nbsp; MACOS</header>
+<h1>Install and set permissions</h1>
+<p>Apple silicon · macOS 15 or later · Plain IPv4 and IPv6 DNS</p>
+<section><h2>1. Copy the app</h2>
+<p>Quit any earlier version, including RoamDNS. Drag <strong>Bloody DNS</strong> onto <strong>Applications</strong> in the installer window. If Finder asks for approval to copy or replace the app, review the location and authenticate. Eject the disk image and launch the copy in Applications.</p></section>
+<section><h2>2. If macOS can’t verify the developer</h2>
+<p>This build is signed locally and has not been notarized by Apple. Only proceed if you trust the source and have verified your download. If macOS says the app is damaged or contains malware, stop and discard that copy.</p>
+<ol><li>Try opening Bloody DNS once and dismiss the unverified-developer alert.</li>
+<li>Within an hour, open <strong>System Settings → Privacy &amp; Security</strong> and scroll to Security.</li>
+<li>Find Bloody DNS. Choose <strong>Open</strong> if shown, then <strong>Open Anyway</strong>. Authenticate and confirm the app name. This exception applies only to this app.</li></ol>
+<p>Keep Gatekeeper enabled. If the option is unavailable on a managed Mac, ask your administrator. <a href="https://support.apple.com/en-us/102445">Apple’s app safety guidance</a></p></section>
+<section><h2>3. Test a server</h2>
+<p>Enter DNS IP addresses separated by commas and click <strong>Test servers</strong>. The app sends a direct, unencrypted example.com query to each server on UDP port 53. Testing leaves your DNS settings in place.</p>
+<p>For a router or another local resolver, macOS may request <strong>Local Network</strong> access. Choose Allow to test that device. If you previously denied it, go to <strong>System Settings → Privacy &amp; Security → Local Network</strong>, enable Bloody DNS and retry. The app may only appear after a local test. Public DNS tests do not require this permission. <a href="https://support.apple.com/guide/mac-help/mchla4f49138/mac">Apple’s Local Network guide</a></p></section>
+<section><h2>4. Apply or restore DNS</h2>
+<p>Choose <strong>Apply to all</strong> and review the connections. This change affects every account on the Mac. Use the macOS authentication dialog if prompted. Bloody DNS does not collect your password.</p>
+<p>To undo the change, choose <strong>Restore previous DNS</strong> from the same account. Restore before removing the app. A VPN or a managed profile can override the system resolver.</p></section>
+<small>Bloody DNS does not require Full Disk Access, Accessibility, Screen Recording or a VPN profile. Open <strong>Permissions</strong> inside the app to review these steps later.</small>
+</html>

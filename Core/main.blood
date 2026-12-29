@@ -1,0 +1,260 @@
+namespace bloody_dns
+
+priv extern service Mac {
+    fn connect(address: u64) = "bd_connect"
+    fn call(input: [u8], mut output: [u8]) -> u64 = "bd_call"
+    fn settings() = "bd_settings"
+    fn signals() -> u32 = "bd_signals"
+    fn attention(value: u32) = "bd_attention"
+}
+
+@derive(std.Json)
+priv struct Favorite { name: str, servers: Vec<str> }
+@derive(std.Json)
+priv struct Timing { ip: str, ms: u64 }
+@derive(std.Json)
+priv struct Reply {
+    services: Vec<Service> = []
+    route: str = ""
+    resolver: Vec<str> = []
+    scoped: bool = false
+    favorites: Vec<Favorite> = []
+    busy: bool = false
+    message: str = ""
+    error: str = ""
+    times: Vec<Timing> = []
+}
+@derive(std.Json)
+priv struct Command {
+    action: str
+    servers: Vec<str>
+    favorites: Vec<Favorite>
+    reviewed: Vec<Service>
+}
+
+priv enum Msg {
+    Edit { text: str }
+    Name { text: str }
+    Choose { list: Vec<str> }
+    Remove { index: u64 }
+    ConfirmRemove
+    Home
+    Permissions
+    Settings
+    Open
+    New
+    Save
+    Test
+    Apply
+    Restore
+    Confirm
+    Refresh
+}
+
+@derive(Copy, Eq)
+priv enum Page { Main, Permissions, Lists, Save, Remove, Apply, Restore }
+
+priv struct State {
+    host: Reply = Reply {}
+    draft: str = ""
+    name: str = ""
+    page: Page = .Main
+    remove: u64 = 0
+    selection: str = ""
+    plan: Plan = Plan {}
+    job: str = ""
+    queue: str = ""
+    dirty: bool = true
+    notice: str = ""
+}
+
+priv fn request(action: str, servers: Vec<str>, favorites: Vec<Favorite>, reviewed: Vec<Service>) -> Reply needs { Mac } {
+    let cmd = Command { action: action.clone(), servers: servers.clone(), favorites: favorites.clone(), reviewed: reviewed.clone() }
+    let bytes = std.json.encode(cmd)
+    let buffer = Vec.filled<u8>(262144, 0)
+    let count = Mac.call(bytes, mut buffer)
+    if count == 0 || count > buffer.len() {
+        return Reply { error: "Could not read the system settings. Try refreshing." }
+    }
+    let text = std.text.from_utf8_slice(buffer[0..count]) ?? ""
+    std.json.decode<Reply>(text) ?? Reply { error: "macOS returned unreadable connection details." }
+}
+
+priv fn initial(host: Reply) -> str {
+    for service in host.services {
+        if service.managed { return std.text.join(service.servers, ", ") }
+    }
+    if host.favorites.len() == 1 { return std.text.join(host.favorites[0].servers, ", ") }
+    ""
+}
+
+priv fn name_ok(s: State) -> bool {
+    let name = s.name.trim()
+    if name.is_empty() || name.len() > 64 { return false }
+    for item in s.host.favorites { if item.name == name { return false } }
+    true
+}
+
+priv fn edit(mut s: State, next: str) {
+    s.draft = next.clone()
+    s.host.times.clear()
+    s.host.message = ""
+    if s.job == "test" { s.host.error = "" }
+    s.notice = ""
+    s.dirty = true
+    s.page = .Main
+}
+
+priv fn selection_valid(s: State) -> bool {
+    s.page == .Remove && s.remove < s.host.favorites.len()
+        && s.selection == std.json.encode(s.host.favorites[s.remove])
+}
+
+priv fn network_update(mut s: State) {
+    if s.queue == "apply" || s.queue == "restore" || s.page == .Apply || s.page == .Restore {
+        s.notice = "Connections changed. Review the updated list before confirming."
+        s.page = .Main
+        s.queue = "read"
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg) {
+    if s.host.busy || !s.queue.is_empty() { return }
+    if s.dirty && (msg is .Apply || msg is .Save || msg is .Test || msg is .Confirm) { return }
+    match move msg {
+        .Edit { text } => edit(mut s, text)
+        .Name { text } => s.name = move text
+        .Choose { list } => edit(mut s, std.text.join(list, ", "))
+        .Home => s.page = .Main
+        .Permissions => s.page = .Permissions
+        .Settings => { if s.page == .Permissions { s.queue = "settings" } }
+        .Refresh => { s.queue = "read"; s.notice = "" }
+        .Open => s.page = .Lists
+        .New => {
+            if !s.plan.servers.is_empty() { s.page = .Save; s.name = "" }
+        }
+        .Save => {
+            if s.page == .Save && name_ok(s) && !s.plan.servers.is_empty() {
+                s.host.favorites.push(Favorite { name: s.name.trim(), servers: s.plan.servers.clone() })
+                s.queue = "save"
+                s.page = .Main
+                s.notice = "Saved on this Mac."
+            }
+        }
+        .Remove { index } => {
+            if index < s.host.favorites.len() {
+                s.remove = index
+                s.selection = std.json.encode(s.host.favorites[index])
+                s.page = .Remove
+            }
+        }
+        .ConfirmRemove => {
+            if selection_valid(s) {
+                let keep: Vec<Favorite> = []
+                for i in 0..s.host.favorites.len() {
+                    if i != s.remove { keep.push(s.host.favorites[i].clone()) }
+                }
+                s.host.favorites = move keep
+                s.queue = "save"
+                s.page = .Lists
+            }
+        }
+        .Test => {
+            if !s.plan.servers.is_empty() { s.queue = "test"; s.notice = "" }
+        }
+        .Apply => { if s.plan.canApply { s.page = .Apply } }
+        .Restore => { if s.plan.canRestore { s.page = .Restore } }
+        .Confirm => {
+            if s.page == .Apply && s.plan.canApply { s.queue = "apply" }
+            if s.page == .Restore && s.plan.canRestore { s.queue = "restore" }
+            s.page = .Main
+            s.notice = ""
+        }
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg)
+    move cmds
+}
+
+priv fn refresh(mut s: State) needs { Mac, Inet } {
+    if s.queue == "settings" {
+        Mac.settings()
+        s.queue = ""
+    }
+    if !s.queue.is_empty() {
+        if s.queue != "poll" { s.job = s.queue.clone() }
+        s.host = request(s.queue, s.plan.servers, s.host.favorites, s.host.services)
+        if s.page == .Remove && !selection_valid(s) { s.page = .Lists }
+        s.queue = ""
+        s.dirty = true
+    }
+    if s.dirty {
+        s.plan = preview(Request { draft: s.draft.clone(), services: s.host.services.clone() })
+        s.dirty = false
+    }
+}
+
+@export("bd_run")
+pub fn run(address: u64) -> u8 {
+    provide { ui.WindowHost, Mac, Inet } {
+        let sh = ui.Window.open(600.0, 660.0, "Bloody DNS", .Dark, .Standard { min_w_pt: 566.0, min_h_pt: 620.0 })
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        Mac.connect(address)
+        let w = ui.Scene.new<Msg>(600.0, 660.0)
+        let ev = Vec.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+        let host = request("read", [], [], [])
+        let draft = initial(host)
+        let state = State { host: move host, draft: move draft }
+        let hidden = false
+        let attention = false
+        let network_changed = false
+        loop {
+            let flags = Mac.signals()
+            if (flags & 1) != 0 { sh.set_visible(true); hidden = false; w.invalidate() }
+            if (flags & 2) != 0 {
+                network_update(mut state)
+                network_changed = state.queue != "read"
+            }
+            if network_changed && !state.host.busy && state.queue.is_empty() {
+                network_changed = false
+                state.queue = "read"
+                if state.page == .Apply || state.page == .Restore { state.page = .Main }
+            }
+            if state.host.busy { state.queue = "poll" }
+            if state.dirty || !state.queue.is_empty() {
+                let busy = state.host.busy
+                refresh(mut state)
+                if !busy || !state.host.busy { w.invalidate() }
+                let warn = state.plan.canRestore && state.plan.managed < state.host.services.len()
+                if warn != attention { Mac.attention(if warn { 1 } else { 0 }); attention = warn }
+            }
+            if !hidden {
+                let frame = w.step_host_with(state, mut sh, draw)
+                let active = w.wants_frame()
+                if !(frame is .Idle) || active || sh.has_pending_submit() || sh.needs_active_disarm(active) {
+                    let _ = sh.present(mut w, frame, active)
+                }
+            }
+            let wait: u64 = if state.host.busy { 60 } else if !hidden && w.wants_frame() { 16 } else { 600 }
+            let n = sh.poll_window(wait, mut ev, mut w, ui.OutlineText {})
+            for i in 0..n {
+                let event = ev[i]
+                if event.kind == ui.engine.EV_QUIT {
+                    if (event.mods & ui.QUIT_APP) != 0 && !state.host.busy { return 0 }
+                    state.page = .Main
+                    sh.set_visible(false)
+                    hidden = true
+                } else if event.kind == ui.EV_REOPEN {
+                    sh.set_visible(true)
+                    hidden = false
+                    w.invalidate()
+                } else if !hidden {
+                    if !sh.route_event_with(event, mut w, mut state, draw, on) { return 0 }
+                }
+            }
+        }
+    }
+}

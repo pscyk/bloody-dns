@@ -1,0 +1,91 @@
+namespace bloody_dns
+
+priv extern service Inet {
+    fn canonical(input: [u8], mut output: [u8]) -> u64 = "roam_ip"
+}
+
+priv fn address(value: str) -> str needs { Inet } {
+    let out = Vec.filled<u8>(46, 0)
+    let n = Inet.canonical(value, mut out)
+    std.text.from_utf8_slice(out[0..n]) ?? ""
+}
+
+@derive(std.Json)
+priv struct Service {
+    id: str = ""
+    name: str = ""
+    servers: Vec<str>
+    managed: bool
+    backedUp: bool
+}
+
+@derive(std.Json)
+priv struct Request {
+    draft: str
+    services: Vec<Service>
+}
+
+@derive(std.Json)
+priv struct Plan {
+    servers: Vec<str> = []
+    problem: str = ""
+    covered: u64 = 0
+    managed: u64 = 0
+    external: u64 = 0
+    canApply: bool = false
+    canRestore: bool = false
+    summary: str = ""
+}
+
+priv fn parse(draft: str) -> Plan needs { Inet } {
+    if draft.len() > 1024 { return Plan { problem: "Use up to eight IP addresses." } }
+    let words = draft.replace(",", " ").replace(";", " ").replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    let result = Plan {}
+    for word in words.split(" ") {
+        if word.is_empty() { continue }
+        if word.contains("%") {
+            return Plan { problem: "Use an address without a network interface suffix." }
+        }
+        let ip = address(word)
+        if ip.is_empty() {
+            return Plan { problem: "Enter IPv4 or IPv6 addresses without URLs or ports." }
+        }
+        if ip == "::" || ip == "0.0.0.0" || ip == "255.255.255.255" {
+            return Plan { problem: "Use a server address instead of an unspecified or broadcast address." }
+        }
+        if !result.servers.contains(ip) { result.servers.push(ip.clone()) }
+    }
+    if result.servers.is_empty() { return Plan { problem: "Enter at least one DNS server." } }
+    if result.servers.len() > 8 { return Plan { problem: "Use up to eight IP addresses." } }
+    result
+}
+
+priv fn same(a: Vec<str>, b: Vec<str>) -> bool needs { Inet } {
+    if a.len() != b.len() || a.is_empty() { return false }
+    for i in 0..a.len() {
+        if address(a[i]) != b[i] { return false }
+    }
+    true
+}
+
+priv fn preview(request: Request) -> Plan needs { Inet } {
+    let plan = parse(request.draft)
+    let count = request.services.len()
+    for s in request.services {
+        if s.managed { plan.managed += 1 }
+        if s.backedUp && !s.managed { plan.external += 1 }
+        if same(s.servers, plan.servers) { plan.covered += 1 }
+    }
+    plan.canApply = plan.problem.is_empty() && plan.covered < count
+    plan.canRestore = plan.managed + plan.external > 0
+    plan.summary = if count == 0 {
+        "No eligible connections"
+    } else if plan.managed == count {
+        "All connections managed"
+    } else if plan.canRestore {
+        "${plan.managed} of $count connections managed"
+    } else {
+        "Using macOS settings"
+    }
+    plan
+}

@@ -1,0 +1,242 @@
+namespace bloody_dns
+
+priv fn ink() -> ui.Color { ui.Color.srgb(248, 247, 249, 1.0) }
+priv fn muted() -> ui.Color { ui.Color.srgb(182, 180, 191, 1.0) }
+priv fn surface() -> ui.Color { ui.Color.srgb(37, 36, 43, 1.0) }
+priv fn stroke() -> ui.Color { ui.Color.srgb(60, 59, 69, 1.0) }
+priv fn accent() -> ui.Color { ui.Color.srgb(255, 105, 113, 1.0) }
+priv fn green() -> ui.Color { ui.Color.srgb(99, 218, 178, 1.0) }
+priv fn amber() -> ui.Color { ui.Color.srgb(246, 192, 111, 1.0) }
+priv fn fixed(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+
+priv fn text(mut v: ui.View<Msg>, key: str, value: str, size: f32, face: u8, color: ui.Color) {
+    let t = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+    v.text(key, value, t)
+}
+
+priv fn chip(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color) {
+    let bg = v.style(ui.Style { radius: 10.0, bg: .Some(color.with_alpha(0.12)) })
+    v.row(key, ui.Box { w: .Hug, style: bg, pad: ui.Insets.xy(10.0, 4.0), align: .Center }) { mut v =>
+        text(mut v, "caption", label, 12.0, ui.FACE_MEDIUM, color)
+    }
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str) {
+    let style = v.style(ui.Style { bg: .Some(stroke()) })
+    v.rect(key, ui.Box { h: fixed(1.0), style })
+}
+
+priv fn control(mut v: ui.View<Msg>, key: str, label: str, move event: Msg, width: f32, primary: bool, enabled: bool) {
+    let normal = if primary { ui.Color.srgb(215, 46, 68, 1.0) } else { ui.Color.srgb(52, 51, 60, 1.0) }
+    let hover = if primary { ui.Color.srgb(236, 59, 79, 1.0) } else { ui.Color.srgb(69, 67, 80, 1.0) }
+    let style = v.style(ui.Style {
+        bg: .Some(normal), hover_bg: .Some(hover), pressed_bg: .Some(hover),
+        font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), text_trim: .Cap, color: .Some(ink()),
+        border_w: 1.0, border: .Some(ink().with_alpha(0.08)), radius: 9.0,
+        opacity: if enabled { 1.0 } else { 0.43 }
+    })
+    let w = if width > 0.0 { fixed(width) } else { ui.Sizing.Fill }
+    let h = fixed(32.0)
+    if enabled {
+        v.button_box(key, label, w, h, style, move event)
+    } else {
+        v.row(key, ui.Box { w, h, align: .Center, justify: .Center, style }) { mut v =>
+            text(mut v, "disabled", label, 13.0, ui.FACE_MEDIUM, muted())
+        }
+    }
+}
+
+priv fn field(mut v: ui.View<Msg>, value: str, naming: bool) {
+    let frame = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(22, 21, 27, 1.0)), border_w: 1.0, border: .Some(stroke()),
+        radius: 9.0, color: .Some(ink()), font: ui.Font.sized(15.0, ui.FACE_MONO),
+        caret_ink: .Some(accent()), pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let style = ui.FieldSpec { h: fixed(44.0), style: frame }
+    if naming {
+        v.field("name", "List name", value, style) { move next => Msg.Name { text: move next } }
+    } else {
+        v.field("servers", "DNS server IP addresses", value, style) { move next => Msg.Edit { text: move next } }
+    }
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>) {
+    let logo = v.style(ui.Style { bg: .Some(ui.Color.srgb(211, 40, 61, 1.0)), radius: 13.0 })
+    v.row("brand", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        v.col("logo", ui.Box { style: logo, w: fixed(46.0), h: fixed(46.0), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            let light = v.style(ui.Style { bg: .Some(ink()), radius: 3.0 })
+            for i in 0..3 {
+                v.row_ix(i, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                    v.rect("dot", ui.Box { w: fixed(5.0), h: fixed(5.0), style: light })
+                    v.rect("line", ui.Box { w: fixed(16.0), h: fixed(5.0), style: light })
+                }
+            }
+        }
+        v.col("title", ui.Box { gap: 2.0 }) { mut v =>
+            text(mut v, "name", "Bloody DNS", 23.0, ui.FACE_BOLD, ink())
+            text(mut v, "subtitle", "One DNS list for every network", 13.0, ui.FACE_REGULAR, muted())
+        }
+        let warn = s.plan.canRestore && s.plan.managed < s.host.services.len()
+        chip(mut v, "status", s.plan.summary, if warn { amber() } else if s.plan.canRestore { green() } else { muted() })
+    }
+}
+
+priv fn section(mut v: ui.View<Msg>, key: str, label: str) {
+    text(mut v, key, label, 16.0, ui.FACE_SEMIBOLD, ink())
+}
+
+priv fn feedback(s: State, mut v: ui.View<Msg>) {
+    if !s.host.error.is_empty() {
+        text(mut v, "error", s.host.error, 13.0, ui.FACE_MEDIUM, amber())
+    } else if s.host.busy {
+        let label = if s.job == "test" { "Testing servers…" } else { "Waiting for macOS…" }
+        text(mut v, "progress", label, 13.0, ui.FACE_MEDIUM, accent())
+    } else if !s.host.times.is_empty() {
+        v.col("times", ui.Box { gap: 5.0 }) { mut v =>
+            for i in 0..s.host.times.len() {
+                let t = s.host.times[i]
+                let result = if t.ms == 0 { "No reply" } else { "${t.ms} ms" }
+                text(mut v, "server$i", "${t.ip}   ${result}", 12.0, ui.FACE_MONO, if t.ms == 0 { amber() } else { green() })
+            }
+        }
+    } else if !s.host.message.is_empty() {
+        text(mut v, "message", s.host.message, 13.0, ui.FACE_MEDIUM, green())
+    } else if !s.notice.is_empty() {
+        text(mut v, "notice", s.notice, 13.0, ui.FACE_MEDIUM, green())
+    } else if !s.draft.is_empty() && !s.plan.problem.is_empty() {
+        text(mut v, "invalid", s.plan.problem, 13.0, ui.FACE_MEDIUM, amber())
+    } else {
+        text(mut v, "hint", "Enter IPv4 or IPv6 addresses separated by commas.", 13.0, ui.FACE_REGULAR, muted())
+    }
+}
+
+priv fn editor(s: State, mut v: ui.View<Msg>) {
+    let valid = !s.plan.servers.is_empty() && !s.host.busy
+    v.col("editor", ui.Box { gap: 9.0 }) { mut v =>
+        v.row("bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            section(mut v, "heading", "DNS servers")
+            v.spacer("space", .Fill, fixed(1.0))
+            control(mut v, "lists", "Load list", .Open, 89.0, false, !s.host.busy)
+            control(mut v, "save", "Save list", .New, 86.0, false, valid)
+        }
+        if s.host.busy {
+            let locked = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_MONO), color: .Some(muted()), clip_children: true })
+            v.text_box("pending", s.draft, .Fill, fixed(44.0), locked)
+        } else {
+            field(mut v, s.draft, false)
+        }
+        v.row("help", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.col("feedback", ui.Box {}) { mut v => feedback(s, mut v) }
+            control(mut v, "test", "Test servers", .Test, 109.0, false, valid)
+        }
+    }
+}
+
+priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(surface()), radius: 12.0, border_w: 1.0, border: .Some(stroke()), clip_children: true })
+}
+
+priv fn inventory(s: State, mut v: ui.View<Msg>) {
+    let count = s.host.services.len()
+    v.row("connections", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        section(mut v, "title", "Connections")
+        if !s.plan.servers.is_empty() {
+            text(mut v, "matches", "${s.plan.covered} of $count match", 13.0, ui.FACE_REGULAR, muted())
+        }
+        v.spacer("space", .Fill, fixed(1.0))
+        control(mut v, "refresh", "Refresh", .Refresh, 80.0, false, !s.host.busy)
+    }
+    let fill = panel(mut v)
+    v.col("connectionsList", ui.Box { style: fill, h: .Hug }) { mut v =>
+        v.col("rows", ui.Box { pad: ui.Insets.xy(14.0, 3.0) }) { mut v =>
+            for i in 0..count {
+                let service = s.host.services[i]
+                let active = !s.host.route.is_empty() && service.id == s.host.route
+                let edited = service.backedUp && !service.managed
+                if i > 0 { rule(mut v, "line$i") }
+                let auto = service.servers.is_empty()
+                let value = if auto { "Automatic" } else { std.text.join(service.servers, ", ") }
+                let stacked = service.name.len() > 22 || value.len() > 30
+                v.col_ix(i, ui.Box { min_h: 43.0, justify: .Center, pad: ui.Insets.xy(0.0, 7.0), gap: 5.0 }) { mut v =>
+                    v.row("row", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+                        let color = if active { green() } else { ui.Color.srgb(106, 105, 118, 1.0) }
+                        let dot = v.style(ui.Style { radius: 4.0, bg: .Some(color) })
+                        v.rect("dot", ui.Box { w: fixed(7.0), h: fixed(7.0), style: dot })
+                        if stacked {
+                            let label = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink()) })
+                            v.text_box("service", service.name, .Fill, .Hug, label)
+                        } else {
+                            text(mut v, "service", service.name, 14.0, ui.FACE_MEDIUM, ink())
+                        }
+                        if active { text(mut v, "current", "Current", 12.0, ui.FACE_MEDIUM, green()) }
+                        if edited { text(mut v, "edited", "Edited", 12.0, ui.FACE_MEDIUM, amber()) }
+                        if service.managed { text(mut v, "managed", "Managed", 12.0, ui.FACE_MEDIUM, accent()) }
+                        if !stacked {
+                            let font = ui.Font.aligned(13.0, if auto { ui.FACE_REGULAR } else { ui.FACE_MONO }, .Right)
+                            let right = v.style(ui.Style { font, color: .Some(if auto { muted() } else { ink() }) })
+                            v.text_box("servers", value, .Fill, .Hug, right)
+                        }
+                    }
+                    if stacked {
+                        text(mut v, "addresses", value, 13.0, ui.FACE_MONO, muted())
+                    }
+                }
+            }
+            if count == 0 { text(mut v, "none", "No eligible network connections.", 14.0, ui.FACE_REGULAR, muted()) }
+        }
+    }
+}
+
+priv fn dashboard(s: State, mut v: ui.View<Msg>) {
+    editor(s, mut v)
+    inventory(s, mut v)
+    v.col("resolver", ui.Box { gap: 6.0 }) { mut v =>
+        v.row("system", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            text(mut v, "heading", "System DNS", 13.0, ui.FACE_SEMIBOLD, ink())
+            let addresses = if s.host.resolver.is_empty() { "Unavailable" } else { std.text.join(s.host.resolver, ", ") }
+            let address_style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MONO), color: .Some(muted()) })
+            v.text_box("resolver", addresses, .Fill, .Hug, address_style)
+        }
+        if s.plan.canRestore && s.plan.managed < s.host.services.len() {
+            text(mut v, "review", "Review new or changed connections before applying again.", 13.0, ui.FACE_MEDIUM, amber())
+        }
+        let note = if s.host.scoped { "A VPN or another service may take priority over these settings." } else { "Reapply when you add a new adapter. Wi-Fi changes are covered." }
+        text(mut v, "scope", note, 13.0, ui.FACE_REGULAR, muted())
+        text(mut v, "disclosure", "Plain DNS is unencrypted. Testing queries example.com.", 13.0, ui.FACE_REGULAR, muted())
+    }
+    rule(mut v, "footer")
+    v.row("actions", ui.Box { align: .Center }) { mut v =>
+        control(mut v, "restore", "Restore previous DNS", .Restore, 172.0, false, s.plan.canRestore && !s.host.busy)
+        v.spacer("space", .Fill, fixed(1.0))
+        control(mut v, "permissions", "Permissions", .Permissions, 106.0, false, !s.host.busy)
+        v.spacer("gap", fixed(10.0), fixed(1.0))
+        control(mut v, "apply", "Apply to all", .Apply, 119.0, true, s.plan.canApply && !s.host.busy)
+    }
+}
+
+priv fn draw(s: State, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 27, 33, 1.0)) })
+    let height = v.height()
+    let pad = ui.Insets { left: 24.0, top: 38.0, right: 24.0, bottom: 20.0 }
+    v.col("window", ui.Box { style: bg, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if s.page == .Main {
+            // Measure the rows at their natural height, including wrapped IP lists.
+            // Scroll the overview only when its content exceeds the actual window.
+            v.scroll("overview", ui.Box { h: .Hug, max_h: height, max_w: 720.0 }) { mut v =>
+                v.col("root", ui.Box { h: .Hug, pad, gap: 12.0 }) { mut v =>
+                    header(s, mut v)
+                    rule(mut v, "top")
+                    dashboard(s, mut v)
+                    v.key(.Enter, ui.Mods { cmd: true }, .Apply)
+                }
+            }
+        } else {
+            v.col("detail", ui.Box { h: .Fill, max_w: 720.0, max_h: 730.0, pad, gap: 14.0 }) { mut v =>
+                header(s, mut v)
+                rule(mut v, "top")
+                subpage(s, mut v)
+                v.key(.Escape, ui.Mods {}, .Home)
+            }
+        }
+    }
+}
