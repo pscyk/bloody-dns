@@ -1,0 +1,69 @@
+namespace bloody_dns
+
+// A missing ServerAddresses key (DHCP) must survive a round trip unchanged.
+@derive(std.Json)
+priv struct Record {
+    current: Option<Vec<str>> = .None
+    target: Option<Vec<str>> = .None
+    saved: Option<Backup> = .None
+    pending: Option<Backup> = .None
+}
+
+@derive(std.Json)
+priv struct Backup {
+    original: Option<Vec<str>> = .None
+    applied: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Transition {
+    next: Option<Vec<str>>
+    saved: Option<Backup>
+    pending: Option<Backup>
+    managed: bool
+}
+
+priv fn matches(backup: Option<Backup>, current: Option<Vec<str>>) -> bool {
+    let .Some(b) = backup else { return false }
+    let .Some(servers) = current else { return false }
+    if b.applied.len() != servers.len() { return false }
+    for i in 0..servers.len() {
+        if b.applied[i] != servers[i] { return false }
+    }
+    true
+}
+
+priv fn transition(r: Record) -> Transition {
+    // A pending journal entry wins only if macOS committed its address list.
+    let saved = if matches(r.pending, r.current) { r.pending.clone() } else { r.saved.clone() }
+    let owned = matches(saved, r.current)
+    let original = if saved is .Some(b) && owned { b.original.clone() } else { r.current.clone() }
+    if r.target is .Some(servers) {
+        let backup = Backup { original: original, applied: servers.clone() }
+        return Transition { next: r.target.clone(), saved: saved, pending: .Some(backup), managed: owned }
+    }
+    // Externally changed services are left as they are.
+    Transition { next: original, saved: saved, pending: .None, managed: owned }
+}
+
+@export("roam_change")
+pub fn change(input: [u8], mut output: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? ""
+    let r = std.json.decode<Record>(text) catch { std.json.Bad {} => { return 0 } }
+    let result = std.json.encode(transition(r))
+    if result.len() > output.len() { return 0 }
+    for i in 0..result.len() { output[i] = result.byte(i) }
+    result.len()
+}
+
+test "switching and restoring automatic DNS" {
+    let r = Record { current: .Some(["::1"]), saved: .Some(Backup { applied: ["::1"] }) }
+    let t = transition(r)
+    assert t.managed && t.next.is_none()
+}
+
+test "journal wire format" {
+    let t = std.json.decode<Record>("{\"current\":[\"::1\"],\"target\":[\"127.0.0.1\"]}") ?? Record {}
+    assert t.current.is_some()
+    assert std.json.encode(transition(t)).contains("127.0.0.1")
+}

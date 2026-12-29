@@ -1,0 +1,98 @@
+namespace bloody_dns
+
+test "applying and restoring require separate confirmation" {
+    let s = State { plan: Plan { canApply: true, canRestore: true }, dirty: false }
+    update(mut s, .Confirm)
+    assert s.queue.is_empty()
+    update(mut s, .Apply)
+    assert s.page == .Apply && s.queue.is_empty()
+    update(mut s, .Home)
+    update(mut s, .Confirm)
+    assert s.queue.is_empty()
+    update(mut s, .Restore)
+    assert s.page == .Restore && s.queue.is_empty()
+    update(mut s, .Confirm)
+    assert s.queue == "restore"
+    s.queue = ""
+    update(mut s, .Apply)
+    update(mut s, .Confirm)
+    assert s.queue == "apply"
+}
+
+test "previewing a saved list does not apply it" {
+    let f = Favorite { name: "Desk", servers: ["192.0.2.1", "2001:db8::1"] }
+    let s = State { host: Reply { favorites: [f.clone()] } }
+    assert initial(s.host) == "192.0.2.1, 2001:db8::1"
+    update(mut s, .Open)
+    update(mut s, .Choose { list: f.servers.clone() })
+    assert s.queue.is_empty() && s.page == .Main && s.draft == initial(s.host)
+    update(mut s, .Remove { index: 0 })
+    assert s.host.favorites.len() == 1
+    update(mut s, .ConfirmRemove)
+    assert s.queue == "save" && s.host.favorites.is_empty()
+}
+
+test "duplicate list names and input during a test are ignored" {
+    let f = Favorite { name: "Desk", servers: ["192.0.2.1"] }
+    let s = State { host: Reply { favorites: [f.clone()] }, plan: Plan { servers: f.servers.clone() }, dirty: false }
+    update(mut s, .New)
+    update(mut s, .Name { text: " Desk " })
+    update(mut s, .Save)
+    assert s.queue.is_empty() && s.host.favorites.len() == 1
+    update(mut s, .Name { text: "Other" })
+    update(mut s, .Save)
+    assert s.queue == "save" && s.host.favorites.len() == 2
+    s.queue = ""
+    s.host.busy = true
+    update(mut s, .Edit { text: "192.0.2.11" })
+    assert s.draft.is_empty()
+}
+
+test "connection panel follows row count on tall and short screens" {
+    let item = Service { name: "Ethernet", servers: [], managed: false, backedUp: false }
+    let data = Reply { services: [item.clone(), item.clone(), item.clone(), item] }
+    let s = State { host: data, plan: Plan { canApply: true } }
+    let root = ui.key("window").child("overview").child("root")
+    let heights: Vec<f32> = [620.0, 1036.0]
+    for height in heights {
+        let w = ui.Scene.new<Msg>(600.0, height)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let panel = w.rect_of(root.child("connectionsList")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let apply = w.rect_of(root.child("actions").child("apply")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        assert panel.h >= 172.0 && panel.h <= 185.0
+        assert apply.h == 32.0
+    }
+}
+
+test "network changes invalidate pending confirmation and replaced favorites" {
+    let s = State { plan: Plan { canApply: true }, dirty: false }
+    update(mut s, .Apply)
+    update(mut s, .Confirm)
+    network_update(mut s)
+    assert s.queue == "read" && s.page == .Main
+    s.queue = ""
+    s.host.favorites.push(Favorite { name: "Desk", servers: ["::1"] })
+    update(mut s, .Remove { index: 0 })
+    s.host.favorites[0].servers = ["192.0.2.23"]
+    update(mut s, .ConfirmRemove)
+    assert s.host.favorites.len() == 1 && s.queue.is_empty()
+}
+
+test "long labels and eight IPv6 servers wrap without displacing the footer" {
+    let addresses = Vec.filled<str>(8, "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")
+    let sample = Service { name: "Thunderbolt Ethernet (Home office on the third floor)", id: "active", servers: addresses.clone(), managed: true, backedUp: true }
+    let data = Reply { services: [sample], resolver: addresses.clone(), route: "active" }
+    let s = State { host: data, plan: Plan { servers: addresses, canRestore: true } }
+    let w = ui.Scene.new<Msg>(566.0, 620.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let overview = ui.key("window").child("overview")
+    let root = overview.child("root")
+    let area = w.rect_of(overview) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let panel = w.rect_of(root.child("connectionsList")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    let footer = w.rect_of(root.child("actions")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert area.h > 0.0 && area.h <= 620.0
+    assert panel.h > 43.0 && footer.y > panel.y + panel.h
+    assert footer.x + footer.w <= 566.0
+}

@@ -1,0 +1,60 @@
+namespace bloody_dns
+
+// A single IN A question for example.com. No user hostname is transmitted.
+priv const QUERY: [u8; 29] = [
+    0,0, 1,0, 0,1, 0,0, 0,0, 0,0,
+    7,101,120,97,109,112,108,101, 3,99,111,109, 0, 0,1, 0,1
+]
+
+@export("roam_question")
+pub fn question(id: u16, mut output: [u8]) -> u64 {
+    if output.len() < QUERY.len() { return 0 }
+    for i in 0..QUERY.len() { output[i] = QUERY[i] }
+    output[0] = (id >> 8).to_u8()
+    output[1] = (id & 255).to_u8()
+    QUERY.len()
+}
+
+priv fn word(bytes: [u8], i: u64) -> u64 {
+    bytes[i].to_u64() * 256 + bytes[i + 1].to_u64()
+}
+
+// Accept only complete, successful replies to the exact question we sent.
+@export("roam_answer")
+pub fn answer(bytes: [u8], id: u16) -> bool {
+    if bytes.len() < QUERY.len() || word(bytes, 0) != id.to_u64() { return false }
+    if (word(bytes, 2) & 0xfa4f) != 0x8000 || word(bytes, 4) != 1 { return false }
+    for i in 12..QUERY.len() {
+        if bytes[i] != QUERY[i] { return false }
+    }
+    let found = false
+    let pos = QUERY.len()
+    for _ in 0..word(bytes, 6) {
+        if pos + 2 > bytes.len() { return false }
+        if word(bytes, pos) == 0xc00c {
+            pos += 2
+        } else {
+            if pos + 13 > bytes.len() { return false }
+            for i in 0..13 {
+                if bytes[pos + i] != QUERY[12 + i] { return false }
+            }
+            pos += 13
+        }
+        if pos + 10 > bytes.len() { return false }
+        let length = word(bytes, pos + 8)
+        if pos + 10 + length > bytes.len() { return false }
+        if word(bytes, pos) == 1 && word(bytes, pos + 2) == 1 {
+            if length != 4 { return false }
+            found = true
+        }
+        pos += 10 + length
+    }
+    found
+}
+
+test "a query is not a DNS answer" {
+    let q = Vec.filled<u8>(29, 0)
+    assert question(0x1234, mut q) == 29
+    assert word(q, 0) == 0x1234
+    assert !answer(q, 0x1234)
+}

@@ -1,0 +1,165 @@
+namespace bloody_dns
+
+// The fixture never calls the host bridge. Test the actual layout and hit targets.
+priv fn qa_state() -> State {
+    let ips: Vec<str> = []
+    let times: Vec<Timing> = []
+    for i in 0..8 {
+        let ip = "2001:db8:ffff:ffff:ffff:ffff:ffff:100$i"
+        times.push(Timing { ip: ip.clone(), ms: i * 1000 })
+        ips.push(ip.clone())
+    }
+    let service = Service { id: "a", name: "Thunderbolt Ethernet (Home office on the third floor)", servers: ips.clone(), managed: true, backedUp: true }
+    let other = Service { id: "b", name: "Thunderbolt Ethernet (Other location)", servers: [], managed: false, backedUp: true }
+    let saved = Favorite { name: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", servers: ips.clone() }
+    let host = Reply { services: [service, other], route: "a", resolver: ips.clone(), favorites: [saved], times: times }
+    State { host, plan: Plan { servers: ips.clone(), canApply: true, canRestore: true, managed: 1, summary: "1 of 2 connections managed" }, draft: std.text.join(ips, ", "), dirty: false }
+}
+
+priv fn qa_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let r = w.rect_of(id) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert r.w > 0.0 && r.h > 0.0
+    assert r.x >= 0.0 && r.x + r.w <= w.vp().w + 0.1
+    r
+}
+
+priv fn qa_button(w: ui.Scene<Msg>, id: ui.Id) {
+    let r = qa_rect(w, id)
+    assert r.h == 32.0 && r.y >= 0.0 && r.y + r.h <= w.vp().h + 0.1
+}
+
+test "detail actions remain above the fold with eight servers at every size" {
+    let sizes: Vec<(f32, f32)> = [(566.0, 620.0), (600.0, 660.0), (1440.0, 900.0)]
+    let detail = ui.key("window").child("detail")
+    let pages: Vec<(Page, str)> = [(.Save, "save"), (.Apply, "confirm"), (.Restore, "restore"), (.Remove, "delete")]
+    for size in sizes {
+        let (width, height) = size
+        for page in pages {
+            let (which, key) = page
+            let s = qa_state()
+            update(mut s, .Remove { index: 0 })
+            s.page = which
+            s.name = "Travel"
+            let w = ui.Scene.new<Msg>(width, height)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let review = qa_rect(w, detail.child("review"))
+            let actions = detail.child("decision")
+            let footer = qa_rect(w, actions)
+            assert review.y + review.h <= footer.y
+            qa_button(w, actions.child("cancel"))
+            qa_button(w, actions.child(key))
+            let body = detail.child("review").child("contents")
+            if which == .Apply || which == .Save {
+                let list = body.child("selected")
+                let panel = qa_rect(w, list)
+                let last = qa_rect(w, list.child("address7"))
+                assert last.y + last.h <= panel.y + panel.h
+            }
+        }
+    }
+}
+
+test "long list names and addresses leave usable load and remove actions" {
+    let s = qa_state()
+    update(mut s, .Open)
+    let w = ui.Scene.new<Msg>(566.0, 620.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let detail = ui.key("window").child("detail")
+    let row = detail.child("choices").child("items").child("saved0")
+    let panel = qa_rect(w, row)
+    let names = qa_rect(w, row.child("name"))
+    let values = qa_rect(w, row.child("name").child("values"))
+    let remove = qa_rect(w, row.child("remove"))
+    let load = qa_rect(w, row.child("load"))
+    assert names.x + names.w <= remove.x && remove.x + remove.w <= load.x
+    assert values.y + values.h <= panel.y + panel.h
+    assert values.h > 80.0
+    qa_button(w, detail.child("back"))
+    let x = load.x + 15.0
+    let y = load.y + 15.0
+    w.input_with(mut s, .Down { x, y }, draw, on)
+    w.input_with(mut s, .Up { x, y }, draw, on)
+    assert s.page == .Main && s.dirty && s.queue.is_empty()
+}
+
+test "eight timing rows and two locations remain readable and scroll to apply" {
+    let s = qa_state()
+    let w = ui.Scene.new<Msg>(566.0, 620.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let overview = ui.key("window").child("overview")
+    let root = overview.child("root")
+    let help = root.child("editor").child("help")
+    let times = help.child("feedback").child("times")
+    let test_button = qa_rect(w, help.child("test"))
+    for i in 0..8 {
+        let line = qa_rect(w, times.child("server$i"))
+        assert line.x + line.w <= test_button.x
+    }
+    let rows = root.child("connectionsList").child("rows")
+    let first = rows.index(0).child("row")
+    let second = rows.index(1).child("row")
+    assert w.rect_of(first.child("current")).is_some()
+    assert w.rect_of(second.child("current")).is_none()
+    let managed = qa_rect(w, first.child("managed"))
+    let ips = qa_rect(w, rows.index(0).child("addresses"))
+    assert managed.y + managed.h <= ips.y && ips.h > 80.0
+    w.input_with(mut s, .Wheel { x: 230.0, y: 300.0, dy: 3000.0 }, draw, on)
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert w.scroll_of(overview) > 0.0
+    qa_button(w, root.child("actions").child("apply"))
+}
+
+test "zero connections and busy states cannot issue changes" {
+    let root = ui.key("window").child("overview").child("root")
+    let shell = ui.FakeShell {}
+    let w = ui.Scene.new<Msg>(566.0, 620.0)
+    let s = State { dirty: false }
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let empty = qa_rect(w, root.child("connectionsList").child("rows").child("none"))
+    let apply = qa_rect(w, root.child("actions").child("apply"))
+    assert empty.y + empty.h <= apply.y && apply.y + apply.h <= 620.0
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, draw, on)
+    assert s.page == .Main && s.queue.is_empty()
+    let busy = qa_state()
+    busy.host.busy = true
+    busy.job = "test"
+    w.invalidate()
+    let _ = w.step_with(busy, mut shell, ui.OutlineText {}, draw)
+    let editor = root.child("editor")
+    let pending = qa_rect(w, editor.child("pending"))
+    let progress = qa_rect(w, editor.child("help").child("feedback").child("progress"))
+    assert pending.y + pending.h <= progress.y
+    assert w.rect_of(editor.child("servers")).is_none()
+    update(mut busy, .Restore)
+    update(mut busy, .Apply)
+    assert busy.page == .Main && busy.queue.is_empty()
+}
+
+test "permissions page and confirmation escape return without changing DNS" {
+    let s = State { dirty: false, plan: Plan { canApply: true, servers: ["192.0.2.18"] } }
+    let w = ui.Scene.new<Msg>(566.0, 620.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let root = ui.key("window").child("overview").child("root")
+    let detail = ui.key("window").child("detail")
+    w.input_with(mut s, .Activate { id: root.child("actions").child("permissions") }, draw, on)
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.page == .Permissions
+    let access = qa_rect(w, detail.child("access"))
+    let actions = detail.child("actions")
+    let buttons = qa_rect(w, actions)
+    assert access.y + access.h <= buttons.y
+    qa_button(w, actions.child("settings"))
+    qa_button(w, actions.child("back"))
+    w.input_with(mut s, .Activate { id: actions.child("back") }, draw, on)
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.page == .Main
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, draw, on)
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.page == .Apply && s.queue.is_empty()
+    w.input_with(mut s, .Key { key: .Escape }, draw, on)
+    assert s.page == .Main && s.queue.is_empty()
+}

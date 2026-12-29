@@ -1,0 +1,32 @@
+namespace bloody_dns
+
+test "canonicalize and deduplicate while preserving priority" {
+    provide { Inet } {
+        let p = parse(" 2001:0db8::1, 192.0.2.2\n2001:db8::1; 192.0.2.2 ")
+        assert p.servers.len() == 2
+        assert p.servers[0] == "2001:db8::1"
+        assert p.servers[1] == "192.0.2.2"
+    }
+}
+
+test "reject partial lists and non-addresses" {
+    provide { Inet } {
+        for bad in [" ", "0.0.0.0", "::", "256.1.2.3", "one.example", "fe80::1%en0", "fe80::1%", "fe80::1%garbage", "https://dns.example", "1.2.3.4:53", "1.1.1.1, oops", "::1 ::2 ::3 ::4 ::5 ::6 ::7 ::8 ::9"] {
+            let p = parse(bad)
+            assert !p.problem.is_empty() && p.servers.is_empty()
+        }
+    }
+}
+
+test "new adapters and external changes" {
+    provide { Inet } {
+        let wifi = Service { servers: ["::1"], managed: true, backedUp: true }
+        let adapter = Service { servers: [], managed: false, backedUp: false }
+        let edited = Service { servers: ["192.0.2.20"], managed: false, backedUp: true }
+        let all = preview(Request { draft: "::1", services: [wifi.clone()] })
+        assert !all.canApply && all.canRestore && all.covered == 1
+        let p = preview(Request { draft: "::1", services: [wifi, adapter, edited] })
+        assert p.covered == 1 && p.external == 1 && p.managed == 1
+        assert p.canApply && p.canRestore
+    }
+}
